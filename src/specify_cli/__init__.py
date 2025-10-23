@@ -53,7 +53,6 @@ import ssl
 import truststore
 
 ssl_context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-client = httpx.Client(verify=ssl_context)
 
 def _github_token(cli_token: str | None = None) -> str | None:
     """Return sanitized GitHub token (cli arg takes precedence) or None."""
@@ -561,112 +560,117 @@ def merge_json_files(existing_path: Path, new_content: dict, verbose: bool = Fal
 def download_template_from_github(ai_assistant: str, download_dir: Path, *, script_type: str = "sh", verbose: bool = True, show_progress: bool = True, client: httpx.Client = None, debug: bool = False, github_token: str = None) -> Tuple[Path, dict]:
     repo_owner = "github"
     repo_name = "spec-kit"
-    if client is None:
+    owns_client = client is None
+    if owns_client:
         client = httpx.Client(verify=ssl_context)
 
-    if verbose:
-        console.print("[cyan]Fetching latest release information...[/cyan]")
-    api_url = f"https://api.github.com/repos/{repo_owner}/{repo_name}/releases/latest"
-
     try:
-        response = client.get(
-            api_url,
-            timeout=30,
-            follow_redirects=True,
-            headers=_github_auth_headers(github_token),
-        )
-        status = response.status_code
-        if status != 200:
-            msg = f"GitHub API returned {status} for {api_url}"
-            if debug:
-                msg += f"\nResponse headers: {response.headers}\nBody (truncated 500): {response.text[:500]}"
-            raise RuntimeError(msg)
+        if verbose:
+            console.print("[cyan]Fetching latest release information...[/cyan]")
+        api_url = f"https://api.github.com/repos/{repo_owner}/{repo_name}/releases/latest"
+
         try:
-            release_data = response.json()
-        except ValueError as je:
-            raise RuntimeError(f"Failed to parse release JSON: {je}\nRaw (truncated 400): {response.text[:400]}")
-    except Exception as e:
-        console.print(f"[red]Error fetching release information[/red]")
-        console.print(Panel(str(e), title="Fetch Error", border_style="red"))
-        raise typer.Exit(1)
+            response = client.get(
+                api_url,
+                timeout=30,
+                follow_redirects=True,
+                headers=_github_auth_headers(github_token),
+            )
+            status = response.status_code
+            if status != 200:
+                msg = f"GitHub API returned {status} for {api_url}"
+                if debug:
+                    msg += f"\nResponse headers: {response.headers}\nBody (truncated 500): {response.text[:500]}"
+                raise RuntimeError(msg)
+            try:
+                release_data = response.json()
+            except ValueError as je:
+                raise RuntimeError(f"Failed to parse release JSON: {je}\nRaw (truncated 400): {response.text[:400]}")
+        except Exception as e:
+            console.print(f"[red]Error fetching release information[/red]")
+            console.print(Panel(str(e), title="Fetch Error", border_style="red"))
+            raise typer.Exit(1)
 
-    assets = release_data.get("assets", [])
-    pattern = f"spec-kit-template-{ai_assistant}-{script_type}"
-    matching_assets = [
-        asset for asset in assets
-        if pattern in asset["name"] and asset["name"].endswith(".zip")
-    ]
+        assets = release_data.get("assets", [])
+        pattern = f"spec-kit-template-{ai_assistant}-{script_type}"
+        matching_assets = [
+            asset for asset in assets
+            if pattern in asset["name"] and asset["name"].endswith(".zip")
+        ]
 
-    asset = matching_assets[0] if matching_assets else None
+        asset = matching_assets[0] if matching_assets else None
 
-    if asset is None:
-        console.print(f"[red]No matching release asset found[/red] for [bold]{ai_assistant}[/bold] (expected pattern: [bold]{pattern}[/bold])")
-        asset_names = [a.get('name', '?') for a in assets]
-        console.print(Panel("\n".join(asset_names) or "(no assets)", title="Available Assets", border_style="yellow"))
-        raise typer.Exit(1)
+        if asset is None:
+            console.print(f"[red]No matching release asset found[/red] for [bold]{ai_assistant}[/bold] (expected pattern: [bold]{pattern}[/bold])")
+            asset_names = [a.get('name', '?') for a in assets]
+            console.print(Panel("\n".join(asset_names) or "(no assets)", title="Available Assets", border_style="yellow"))
+            raise typer.Exit(1)
 
-    download_url = asset["browser_download_url"]
-    filename = asset["name"]
-    file_size = asset["size"]
+        download_url = asset["browser_download_url"]
+        filename = asset["name"]
+        file_size = asset["size"]
 
-    if verbose:
-        console.print(f"[cyan]Found template:[/cyan] {filename}")
-        console.print(f"[cyan]Size:[/cyan] {file_size:,} bytes")
-        console.print(f"[cyan]Release:[/cyan] {release_data['tag_name']}")
+        if verbose:
+            console.print(f"[cyan]Found template:[/cyan] {filename}")
+            console.print(f"[cyan]Size:[/cyan] {file_size:,} bytes")
+            console.print(f"[cyan]Release:[/cyan] {release_data['tag_name']}")
 
-    zip_path = download_dir / filename
-    if verbose:
-        console.print(f"[cyan]Downloading template...[/cyan]")
+        zip_path = download_dir / filename
+        if verbose:
+            console.print(f"[cyan]Downloading template...[/cyan]")
 
-    try:
-        with client.stream(
-            "GET",
-            download_url,
-            timeout=60,
-            follow_redirects=True,
-            headers=_github_auth_headers(github_token),
-        ) as response:
-            if response.status_code != 200:
-                body_sample = response.text[:400]
-                raise RuntimeError(f"Download failed with {response.status_code}\nHeaders: {response.headers}\nBody (truncated): {body_sample}")
-            total_size = int(response.headers.get('content-length', 0))
-            with open(zip_path, 'wb') as f:
-                if total_size == 0:
-                    for chunk in response.iter_bytes(chunk_size=8192):
-                        f.write(chunk)
-                else:
-                    if show_progress:
-                        with Progress(
-                            SpinnerColumn(),
-                            TextColumn("[progress.description]{task.description}"),
-                            TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-                            console=console,
-                        ) as progress:
-                            task = progress.add_task("Downloading...", total=total_size)
-                            downloaded = 0
-                            for chunk in response.iter_bytes(chunk_size=8192):
-                                f.write(chunk)
-                                downloaded += len(chunk)
-                                progress.update(task, completed=downloaded)
-                    else:
+        try:
+            with client.stream(
+                "GET",
+                download_url,
+                timeout=60,
+                follow_redirects=True,
+                headers=_github_auth_headers(github_token),
+            ) as response:
+                if response.status_code != 200:
+                    body_sample = response.text[:400]
+                    raise RuntimeError(f"Download failed with {response.status_code}\nHeaders: {response.headers}\nBody (truncated): {body_sample}")
+                total_size = int(response.headers.get('content-length', 0))
+                with open(zip_path, 'wb') as f:
+                    if total_size == 0:
                         for chunk in response.iter_bytes(chunk_size=8192):
                             f.write(chunk)
-    except Exception as e:
-        console.print(f"[red]Error downloading template[/red]")
-        detail = str(e)
-        if zip_path.exists():
-            zip_path.unlink()
-        console.print(Panel(detail, title="Download Error", border_style="red"))
-        raise typer.Exit(1)
-    if verbose:
-        console.print(f"Downloaded: {filename}")
-    metadata = {
-        "filename": filename,
-        "size": file_size,
-        "release": release_data["tag_name"],
-        "asset_url": download_url
-    }
-    return zip_path, metadata
+                    else:
+                        if show_progress:
+                            with Progress(
+                                SpinnerColumn(),
+                                TextColumn("[progress.description]{task.description}"),
+                                TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
+                                console=console,
+                            ) as progress:
+                                task = progress.add_task("Downloading...", total=total_size)
+                                downloaded = 0
+                                for chunk in response.iter_bytes(chunk_size=8192):
+                                    f.write(chunk)
+                                    downloaded += len(chunk)
+                                    progress.update(task, completed=downloaded)
+                        else:
+                            for chunk in response.iter_bytes(chunk_size=8192):
+                                f.write(chunk)
+        except Exception as e:
+            console.print(f"[red]Error downloading template[/red]")
+            detail = str(e)
+            if zip_path.exists():
+                zip_path.unlink()
+            console.print(Panel(detail, title="Download Error", border_style="red"))
+            raise typer.Exit(1)
+        if verbose:
+            console.print(f"Downloaded: {filename}")
+        metadata = {
+            "filename": filename,
+            "size": file_size,
+            "release": release_data["tag_name"],
+            "asset_url": download_url
+        }
+        return zip_path, metadata
+    finally:
+        if owns_client and client is not None:
+            client.close()
 
 def download_and_extract_template(project_path: Path, ai_assistant: str, script_type: str, is_current_dir: bool = False, *, verbose: bool = True, tracker: StepTracker | None = None, client: httpx.Client = None, debug: bool = False, github_token: str = None) -> Path:
     """Download the latest release and extract it to create a new project.
@@ -1042,9 +1046,18 @@ def init(
         try:
             verify = not skip_tls
             local_ssl_context = ssl_context if verify else False
-            local_client = httpx.Client(verify=local_ssl_context)
-
-            download_and_extract_template(project_path, selected_ai, selected_script, here, verbose=False, tracker=tracker, client=local_client, debug=debug, github_token=github_token)
+            with httpx.Client(verify=local_ssl_context) as local_client:
+                download_and_extract_template(
+                    project_path,
+                    selected_ai,
+                    selected_script,
+                    here,
+                    verbose=False,
+                    tracker=tracker,
+                    client=local_client,
+                    debug=debug,
+                    github_token=github_token,
+                )
 
             ensure_executable_scripts(project_path, tracker=tracker)
 
@@ -1080,8 +1093,6 @@ def init(
             if not here and project_path.exists():
                 shutil.rmtree(project_path)
             raise typer.Exit(1)
-        finally:
-            pass
 
     console.print(tracker.render())
     console.print("\n[bold green]Project ready.[/bold green]")

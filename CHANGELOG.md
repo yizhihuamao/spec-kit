@@ -7,6 +7,13 @@ All notable changes to the Specify CLI and templates are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.21] - 2025-10-15
+
+### Changed
+
+- Ensured Specify CLI closes temporary HTTP clients when fetching templates, preventing leaked `httpx.Client` instances.
+- Simplified the CLI download flow by removing the unused module-level HTTP client and using context managers within `init()`.
+
 ## [0.0.20] - 2025-10-14
 
 ### Added
